@@ -3,34 +3,34 @@
 # - apache2.conf,
 # - apolo.olimpo.test.conf
 # - atenea.olimpo.test.conf
-#
 
 cp /vagrant/files/mercurio.olimpo.test/apolo.olimpo.test.conf /etc/apache2/sites-available/
 cp /vagrant/files/mercurio.olimpo.test/atenea.olimpo.test.conf /etc/apache2/sites-available/
 
-#
 # Habilitar los servidores virtuales
-#
 
 a2ensite apolo.olimpo.test.conf
 a2ensite atenea.olimpo.test.conf
 
-#
 # Habilitar los módulos de autenticación
-#
 
 a2enmod auth_basic authn_file authz_user
 
-#
 # Crear el fichero de contraseñas (fuera del DocumentRoot y fuera del repo)
-#
 
 htpasswd -cbB /etc/apache2/.htpasswd-apolo alumno usuario
 chown root:www-data /etc/apache2/.htpasswd-apolo
 chmod 640 /etc/apache2/.htpasswd-apolo
 
-#
+
+# Configurar cortafuegos UFW (SSH y WWW Full)
+
+apt-get update
+apt-get install -y ufw
+ufw allow ssh
+ufw allow "WWW Full"
+ufw --force enable
+
 # Reiniciar el servicio
-#
 
 systemctl restart apache2
