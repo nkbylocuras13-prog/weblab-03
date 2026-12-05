@@ -1,167 +1,191 @@
-# HTTP Lab 1: Virtual Hosts
+# Práctica web-lab-3: Configuración de HTTPS en Apache2 y Cortafuegos UFW
 
-Práctica de servidores virtuales por nombre con Apache, utilizando dos máquinas virtuales con Vagrant: un servidor DNS (`ns1`) y un servidor web (`mercurio`).
+## 1. Descripción de la práctica
 
-**Autor:** Enrique Olmedo Muñoz
+En esta práctica se asegura el servidor web Apache2 desplegado en la máquina virtual mercurio.olimpo.test (192.168.57.11) mediante:
+
+1. Instalación y activación del cortafuegos **UFW** permitiendo tráfico SSH y el perfil WWW Full (puertos 80/TCP y 443/TCP).
+2. Generación de un **certificado SSL autofirmado** con soporte **SAN** (*Subject Alternative Name*) para olimpo.test y *.olimpo.test (apolo.olimpo.test, atenea.olimpo.test).
+3. Configuración de **VirtualHosts HTTPS** (puerto 443) para apolo.olimpo.test y atenea.olimpo.test, conservando las directivas de control de acceso, errores personalizados y autenticación básica previas.
+4. Configuración de **redirecciones automáticas HTTP (80) $\rightarrow$ HTTPS (443)** en ambos dominios.
+5. Automatización completa del despliegue en apache2-provision.sh y validación mediante pruebas con **Hurl**.
 
 ---
 
+## 2. Instalación y configuración del cortafuegos UFW
 
-### 1.Comprobación del DNS
+Se instala el paquete ufw en la máquina mercurio:
 
-Desde la máquina DNS comprobamos que resuelve el servidor web:
+`sudo apt install ufw`
 
-`vagrant ssh dns -c "dig mercurio.olimpo.test +short"`
+![Instalación de UFW](caps/1.png)
 
-Desde la máquina web comprobamos que resuelve el servidor DNS:
+Se habilita el acceso por SSH para mantener la conectividad con Vagrant:
 
-`vagrant ssh web -c "dig ns1.olimpo.test +short"`
+`sudo ufw allow ssh`
 
-![Comprobación inicial del DNS](caps/digs.png)
+![Regla SSH en UFW](caps/2.png)
 
-## 2. apolo.olimpo.test
+Al intentar habilitar el perfil "Apache Full", UFW devuelve un error indicando que no existe. Esto ocurre porque dicho perfil es propio de distribuciones como Ubuntu, mientras que en Debian 12 (Bookworm) el paquete de UFW registra las aplicaciones web genéricas bajo los perfiles WWW (puerto 80), WWW Secure (puerto 443) y WWW Full (puertos 80 y 443). Al listar las aplicaciones disponibles con sudo ufw app list se verifica que el perfil correcto para permitir ambos puertos simultáneamente es **WWW Full**:
 
-### 2.1 DNS
+`sudo ufw app list`
 
-Se edita `files/ns1.olimpo.test/olimpo.test.dns` y se añade el alias:
+![Listado de perfiles de aplicaciones en UFW](caps/3.png)
 
-`apolo IN CNAME mercurio`
+Se añade la regla "WWW Full", se activa el cortafuegos y se verifica su estado:
 
-También se sube el serial del SOA de `1` a `2` para que BIND note el cambio.
+`sudo ufw allow "WWW Full"
+sudo ufw enable
+sudo ufw status`
 
+![Activación y estado de UFW](caps/4.png)
 
-`vagrant provision dns`
+---
 
-`vagrant ssh dns -c "dig apolo.olimpo.test +short"`
-`vagrant ssh web -c "dig apolo.olimpo.test +short"`
+## 3. Habilitación de SSL y generación del certificado autofirmado
 
-![dig de apolo](caps/2dig.png)
+Se activa el módulo ssl de Apache2 y se reinicia el servicio:
 
-### 2.2 Aprovisionamiento web
+`sudo a2enmod ssl
+sudo systemctl restart apache2`
 
-Los ficheros del sitio están en `files/apolo.olimpo.test/`: `apolo.html`, `apolo1.txt`, `apolo2.txt` y `messages/404.html`.
+![Activación del módulo SSL en Apache2](caps/5.png)
 
-![Ficheros](caps/vsapolo.png)
+Se crea el fichero files/mercurio.olimpo.test/olimpo.cnf definiendo los datos del certificado y la extensión subjectAltName (*.olimpo.test y olimpo.test):
 
-Se rellena `apache2-provision.sh` para copiar la configuración, habilitar el sitio y reiniciar Apache:
+`ini
+default_bits = 2048
+default_keyfile = /etc/ssl/private/olimpo.test.key
+distinguished_name = req_distinguished_name
+x509_extensions = v3_req
+prompt = no
 
-`cp /vagrant/files/mercurio.olimpo.test/apolo.olimpo.test.conf /etc/apache2/sites-available/`
-`a2ensite apolo.olimpo.test.conf`
-`systemctl restart apache2`
+[ req_distinguished_name ]
+countryName = ES
+stateOrProvinceName = Andalucía
+localityName = Granada
+organizationName = Olimpo SA
+organizationalUnitName = OlimpoDev
+commonName = *.olimpo.test
+emailAddress = webmaster@olimpo.test
 
-`vagrant provision web`
+[ v3_req ]
+basicConstraints = CA:FALSE
+keyUsage = nonRepudiation, digitalSignature, keyEncipherment
+subjectAltName = @alt_names
 
-![Provisioning de web](caps/apache2prov.png)
+[ alt_names ]
+DNS.1 = *.olimpo.test
+DNS.2 = olimpo.test`
 
-### 2.3 Virtual host
+![Fichero de configuración olimpo.cnf](caps/6.png)
 
-Se crea `files/mercurio.olimpo.test/apolo.olimpo.test.conf`:
+A partir de olimpo.cnf, se genera la clave privada y el certificado autofirmado con OpenSSL:
 
-![Fichero apolo.olimpo.test.conf](caps/aptest.png)
+`sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout /etc/ssl/private/olimpo.test.key \
+  -out /etc/ssl/certs/olimpo.test.crt \
+  -config /vagrant/files/mercurio.olimpo.test/olimpo.cnf`
 
-`vagrant ssh web -c "sudo apache2ctl configtest"`
+![Generación del certificado autofirmado con OpenSSL](caps/7.png)
 
-![Configtest de Apache](caps/configtest.png)
+Se verifica que ambos ficheros se han creado correctamente en /etc/ssl/:
 
-### 2.4 Verificación
+`sudo ls -l /etc/ssl/certs/olimpo.test.crt /etc/ssl/private/olimpo.test.key`
 
-Listado del directorio (`/`):
+![Comprobación de archivos generados](caps/8.png)
 
-`vagrant ssh web -c "curl -i http://apolo.olimpo.test/"`
+Se comprueba que la extensión X509v3 Subject Alternative Name incluye ambos dominios:
 
-![curl a /](caps/apoloraiz.png)
+`openssl x509 -in /etc/ssl/certs/olimpo.test.crt -noout -text | grep -A 2 "Subject Alternative Name"`
 
-Recurso concreto (`/apolo.html`):
+![Verificación de Subject Alternative Name](caps/9.png)
 
-`vagrant ssh web -c "curl -i http://apolo.olimpo.test/apolo.html"`
+Por seguridad, se restringe el acceso a la clave privada al grupo ssl-cert (640) y se asigna 644 al certificado público:
 
-![curl a apolo.html](caps/apo.png)
+`sudo chown root:ssl-cert /etc/ssl/private/olimpo.test.key
+sudo chmod 640 /etc/ssl/private/olimpo.test.key
+sudo chown root:root /etc/ssl/certs/olimpo.test.crt
+sudo chmod 644 /etc/ssl/certs/olimpo.test.crt`
 
-Recurso inexistente (`/index.html`), error 404 personalizado:
+![Ajuste de permisos de clave y certificado](caps/10.png)
 
-`vagrant ssh web -c "curl -i http://apolo.olimpo.test/index.html"`
+---
 
-![curl a index.html](caps/404test.png)
+## 4. Configuración de VirtualHosts HTTPS y redirección HTTP $\rightarrow$ HTTPS
 
-Página de error (`/messages/404.html`):
+### 4.1. Sitio apolo.olimpo.test
 
-`vagrant ssh web -c "curl -i http://apolo.olimpo.test/messages/404.html"`
+Se crea files/mercurio.olimpo.test/apolo.olimpo.test.ssl.conf en el directorio sincronizado del proyecto para atender peticiones por el puerto 443 con SSLEngine on, exigiendo conexión cifrada (SSLRequireSSL) y conservando las restricciones de directorio (/privado, /solo-ip, /solo-dominio):
 
-![curl a messages/404.html](caps/404.png)
+![Configuración SSL de apolo.olimpo.test](caps/11.png)
 
-Logs del sitio:
+Dado que Apache2 lee los sitios disponibles desde el directorio interno /etc/apache2/sites-available/ (y no directamente desde la carpeta compartida /vagrant), es necesario copiar el fichero de configuración desde /vagrant/files/mercurio.olimpo.test/ a la ruta del sistema antes de habilitarlo con a2ensite y recargar el servicio:
 
-`vagrant ssh web -c "sudo ls /var/log/apache2 | grep apolo"`
+`sudo cp /vagrant/files/mercurio.olimpo.test/apolo.olimpo.test.ssl.conf /etc/apache2/sites-available/
+sudo a2ensite apolo.olimpo.test.ssl.conf
+sudo apache2ctl configtest
+sudo systemctl reload apache2`
 
-![Logs de apolo](caps/logapolo.png)
+![Activación del sitio SSL de Apolo](caps/12.png)
 
-## 3. atenea.olimpo.test
+Tras añadir 192.168.57.11 apolo.olimpo.test atenea.olimpo.test al fichero hosts del anfitrión, se comprueba el acceso a https://apolo.olimpo.test en el navegador (puerto 443):
 
-### 3.1 DNS
+![Acceso HTTPS a apolo.olimpo.test](caps/13.png)
 
-Se edita `files/ns1.olimpo.test/olimpo.test.dns` y se añade el alias:
+A continuación, se edita files/mercurio.olimpo.test/apolo.olimpo.test.conf para que el VirtualHost del puerto 80 redirija todo el tráfico hacia HTTPS:
 
-`atenea IN CNAME mercurio`
+`apache
+<VirtualHost *:80>
+    ServerName apolo.olimpo.test
+    Redirect / [https://apolo.olimpo.test/](https://apolo.olimpo.test/)
+</VirtualHost>`
 
-Se sube el serial del SOA de `2` a `3`.
+![Configuración de redirección HTTP a HTTPS en Apolo](caps/14.png)
 
-![atenea dns](caps/dns.png)
+Se sobrescribe el fichero en /etc/apache2/sites-available/ con la versión actualizada que incluye la redirección, se valida la sintaxis y se recarga Apache2:
 
-`vagrant provision dns`
-`vagrant ssh dns -c "dig atenea.olimpo.test +short"`
-`vagrant ssh web -c "dig atenea.olimpo.test +short"`
+![Recarga de Apache2 tras configurar redirección en Apolo](caps/15.png)
 
-![Resolución de atenea](caps/dig2.png)
+Al acceder desde el navegador escribiendo http://apolo.olimpo.test, Apache redirige automáticamente al puerto 443 (https://apolo.olimpo.test/):
 
-### 3.2 Aprovisionamiento web
+![Redirección automática HTTP a HTTPS en Apolo](caps/16.png)
 
-Ficheros en `files/atenea.olimpo.test/`: `atenea.html`, `atenea1.txt`, `atenea2.txt` y `messages/404.html`.
+### 4.2. Sitio atenea.olimpo.test
 
-![Ficheros](caps/treeatenea.png)
+Se crea files/mercurio.olimpo.test/atenea.olimpo.test.ssl.conf para el puerto 443 manteniendo Options -Indexes y los mensajes de error personalizados (403 y 404):
 
-Se añade al script de provisioning:
+![Configuración SSL de atenea.olimpo.test](caps/17.png)
 
-`cp /vagrant/files/mercurio.olimpo.test/atenea.olimpo.test.conf /etc/apache2/sites-available/`
-`a2ensite atenea.olimpo.test.conf`
+Se actualiza files/mercurio.olimpo.test/atenea.olimpo.test.conf (puerto 80) para redirigir el tráfico HTTP a https://atenea.olimpo.test/:
 
-`vagrant provision web`
+![Configuración de redirección HTTP a HTTPS en Atenea](caps/18.png)
 
-![Provisioning de atenea](caps/apache2prov2.png)
+Al igual que con el sitio anterior, se copian tanto el nuevo fichero SSL como el fichero HTTP actualizado desde /vagrant/files/mercurio.olimpo.test/ hacia /etc/apache2/sites-available/ para que Apache2 cargue las definiciones de ambos puertos, se habilita el sitio seguro y se recarga el servicio:
 
-### 3.3 Virtual host
+`sudo cp /vagrant/files/mercurio.olimpo.test/atenea.olimpo.test.ssl.conf /etc/apache2/sites-available/
+sudo cp /vagrant/files/mercurio.olimpo.test/atenea.olimpo.test.conf /etc/apache2/sites-available/
+sudo a2ensite atenea.olimpo.test.ssl.conf
+sudo apache2ctl configtest
+sudo systemctl reload apache2`
 
-Se crea `files/mercurio.olimpo.test/atenea.olimpo.test.conf`. La diferencia con apolo es `Options -Indexes`, que provoca el 403 al pedir un directorio:
+![Activación de HTTPS y redirección en Atenea](caps/19.png)
 
-![Fichero atenea.olimpo.test.conf](caps/ateneatest.png)
+Al navegar a http://atenea.olimpo.test, se verifica tanto la redirección a HTTPS como la respuesta 403 personalizada (You do not have permission to access atenea.olimpo.test):
 
-### 3.4 Verificación
+![Verificación HTTPS y Error 403 en Atenea](caps/20.png)
 
-Recurso concreto (`/atenea.html`):
+---
 
-`vagrant ssh web -c "curl -i http://atenea.olimpo.test/atenea.html"`
+## 5. Automatización y pruebas con Hurl
 
-![curl a atenea.html](caps/ateneahtml.png)
+Todos los pasos anteriores (copia de VirtualHosts HTTP/HTTPS, habilitación de mod_ssl, generación del certificado con olimpo.cnf, permisos y reglas UFW) se han integrado en apache2-provision.sh, comprobando que tras vagrant destroy -f y vagrant up el servidor queda completamente operativo sin intervención manual.
 
-Directorio raíz (`/`), error 403:
+Finalmente, se actualizan los ficheros test-apolo.en.hurl, test-atenea.en.hurl y test-seguridad.hurl para validar el acceso sobre https:// (usando --insecure por tratarse de un certificado autofirmado) y las redirecciones HTTP 302 desde el puerto 80:
 
-`vagrant ssh web -c "curl -i http://atenea.olimpo.test/"`
+`powershell
+hurl --test --insecure --variable site=olimpo.test test-apolo.en.hurl
+hurl --test --insecure --variable site=olimpo.test test-atenea.en.hurl
+hurl --test --insecure --variable clave=usuario test-seguridad.hurl`
 
-![curl a /](caps/atest.png)
-
-Recurso inexistente (`/index.html`), error 404:
-
-`vagrant ssh web -c "curl -i http://atenea.olimpo.test/index.html"`
-
-![curl a index.html](caps/atindex.png)
-
-Directorio `/messages`, error 403:
-
-`vagrant ssh web -c "curl -i http://atenea.olimpo.test/messages/"`
-
-![curl a messages](caps/atmessages.png)
-
-Logs del sitio:
-
-`vagrant ssh web -c "sudo ls /var/log/apache2 | grep atenea"`
-
-![Logs de atenea](caps/atlog.png)
+![Ejecución satisfactoria de los tests con Hurl](caps/21.png)
