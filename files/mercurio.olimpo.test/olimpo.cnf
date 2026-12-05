@@ -17,7 +17,6 @@ emailAddress = webmaster@olimpo.test
 basicConstraints = CA:FALSE
 keyUsage = nonRepudiation, digitalSignature, keyEncipherment
 subjectAltName = @alt_names
-
 [ alt_names ]
 DNS.1 = *.olimpo.test
 DNS.2 = olimpo.test
